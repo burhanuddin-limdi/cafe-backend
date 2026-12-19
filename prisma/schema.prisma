@@ -1,0 +1,345 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// 1. Store Configuration & Pluggable Integrations
+// ---------------------------------------------------------------------------
+model Store {
+  id               String    @id
+  name             String
+  addressLine      String?   @map("address_line")
+  postcode         String?
+  phone            String?
+  currency         String    @default("GBP") @db.Char(3)
+  acceptingOrders  Boolean   @default(true) @map("accepting_orders")
+  pausedUntil      DateTime? @map("paused_until") @db.Timestamptz()
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  integrations     StoreIntegration[]
+  credentials      IntegrationCredential[]
+  oauthStates      OAuthState[]
+  staffUsers       StaffUser[]
+  tables           CafeTable[]
+  orders           Order[]
+  clubSettings     ClubSettings?
+  walletLedger     WalletLedger[]
+  stampLedger      StampLedger[]
+  stockItems       StockItem[]
+
+  @@map("stores")
+}
+
+model StoreIntegration {
+  storeId    String   @map("store_id")
+  capability String   // 'pos' | 'catalog' | 'inventory' | 'payment' | 'delivery' | 'wallet' | 'loyalty'
+  provider   String   // 'square' | 'uber_direct' | 'internal_ledger' | 'mock'
+  configJson Json     @default("{}") @map("config_json")
+  isEnabled  Boolean  @default(true) @map("is_enabled")
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([storeId, capability])
+  @@map("store_integrations")
+}
+
+model IntegrationCredential {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId         String    @map("store_id")
+  provider        String    // 'square' | 'uber_direct'
+  authMode        String    @map("auth_mode") // 'oauth' | 'pat' | 'client_credentials'
+  merchantId      String?   @map("merchant_id")
+  locationId      String?   @map("location_id")
+  accessTokenEnc  String?   @map("access_token_enc")
+  refreshTokenEnc String?   @map("refresh_token_enc")
+  tokenExpiresAt  DateTime? @map("token_expires_at") @db.Timestamptz()
+  scopes          String?
+  metadata        Json      @default("{}")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, provider])
+  @@map("integration_credentials")
+}
+
+model OAuthState {
+  state         String   @id
+  storeId       String   @map("store_id")
+  provider      String
+  redirectAfter String?  @map("redirect_after")
+  expiresAt     DateTime @map("expires_at") @db.Timestamptz()
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("oauth_states")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Webhook Idempotency Log
+// ---------------------------------------------------------------------------
+model WebhookEvent {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider        String    // 'square' | 'uber_direct'
+  externalEventId String    @map("external_event_id")
+  eventType       String    @map("event_type")
+  payload         Json
+  status          String    @default("received") // 'received' | 'processed' | 'failed'
+  errorMessage    String?   @map("error_message")
+  receivedAt      DateTime  @default(now()) @map("received_at") @db.Timestamptz()
+  processedAt     DateTime? @map("processed_at") @db.Timestamptz()
+
+  @@unique([provider, externalEventId])
+  @@map("webhook_events")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Users, Staff & Tables
+// ---------------------------------------------------------------------------
+model User {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  firstName        String?  @map("first_name")
+  lastName         String?  @map("last_name")
+  email            String?  @unique
+  phone            String?  @unique
+  authProvider     String?  @map("auth_provider") // 'apple' | 'google' | 'phone'
+  authSubject      String?  @map("auth_subject")
+  savedAddresses   Json     @default("[]") @map("saved_addresses")
+  pushTokens       Json     @default("[]") @map("push_tokens")
+  marketingConsent Boolean  @default(false) @map("marketing_consent")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  externalRefs UserExternalRef[]
+  orders       Order[]
+  walletLedger WalletLedger[]
+  stampLedger  StampLedger[]
+
+  @@map("users")
+}
+
+model UserExternalRef {
+  userId     String @map("user_id") @db.Uuid
+  provider   String // 'square'
+  externalId String @map("external_id") // Square Customer ID
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, provider])
+  @@map("user_external_refs")
+}
+
+model StaffUser {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId          String   @map("store_id")
+  name             String
+  email            String?  @unique
+  role             String   // 'owner' | 'manager' | 'staff'
+  externalProvider String?  @map("external_provider")
+  externalId       String?  @map("external_id")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  store         Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  walletEntries WalletLedger[]
+
+  @@map("staff_users")
+}
+
+model CafeTable {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String  @map("store_id")
+  tableNumber String  @map("table_number")
+  qrToken     String  @unique @map("qr_token")
+  isActive    Boolean @default(true) @map("is_active")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, tableNumber])
+  @@map("cafe_tables")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Orders (Operational Projection + Provider-Agnostic External Refs)
+// ---------------------------------------------------------------------------
+model Order {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId          String   @map("store_id")
+  orderNumber      String   @unique @map("order_number")
+  userId           String?  @map("user_id") @db.Uuid
+  channel          String   // 'app' | 'till'
+  fulfillmentType  String   @map("fulfillment_type") // 'pickup' | 'delivery' | 'table' | 'counter'
+  tableNumber      String?  @map("table_number")
+  status           String   // 'pending_payment' | 'new' | 'preparing' | 'ready' | 'out_for_delivery' | 'completed' | 'cancelled'
+  paymentMethod    String?  @map("payment_method") // 'wallet' | 'card' | 'apple_pay' | 'google_pay' | 'reader' | 'cash'
+  currency         String   @default("GBP") @db.Char(3)
+  subtotalMinor    Int      @default(0) @map("subtotal_minor")
+  deliveryFeeMinor Int      @default(0) @map("delivery_fee_minor")
+  discountMinor    Int      @default(0) @map("discount_minor")
+  totalMinor       Int      @default(0) @map("total_minor")
+  voiceTranscript  String?  @map("voice_transcript")
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  store         Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user          User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items         OrderItem[]
+  externalRefs  OrderExternalRef[]
+  delivery      Delivery?
+  walletEntries WalletLedger[]
+  stampEntries  StampLedger[]
+
+  @@index([storeId, status, createdAt(sort: Desc)])
+  @@map("orders")
+}
+
+model OrderItem {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId          String  @map("order_id") @db.Uuid
+  catalogItemId    String  @map("catalog_item_id")
+  name             String
+  quantity         Int
+  unitPriceMinor   Int     @default(0) @map("unit_price_minor")
+  modifiersJson    Json    @default("[]") @map("modifiers_json")
+  isReward         Boolean @default(false) @map("is_reward")
+  rewardTierStamps Int?    @map("reward_tier_stamps")
+  lineTotalMinor   Int     @default(0) @map("line_total_minor")
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_items")
+}
+
+model OrderExternalRef {
+  orderId    String   @map("order_id") @db.Uuid
+  capability String   // 'pos_order' | 'payment' | 'delivery'
+  provider   String   // 'square' | 'uber_direct' | 'stripe'
+  externalId String   @map("external_id")
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@id([orderId, capability])
+  @@map("order_external_refs")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Deliveries
+// ---------------------------------------------------------------------------
+model Delivery {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId            String    @unique @map("order_id") @db.Uuid
+  provider           String    // 'uber_direct' | 'mock'
+  externalQuoteId    String?   @map("external_quote_id")
+  externalDeliveryId String?   @unique @map("external_delivery_id")
+  feeMinor           Int       @default(0) @map("fee_minor")
+  dropoffAddress     Json      @map("dropoff_address")
+  status             String
+  courierName        String?   @map("courier_name")
+  courierVehicle     String?   @map("courier_vehicle")
+  trackingUrl        String?   @map("tracking_url")
+  etaMinutes         Int?      @map("eta_minutes")
+  pickedUpAt         DateTime? @map("picked_up_at") @db.Timestamptz()
+  deliveredAt        DateTime? @map("delivered_at") @db.Timestamptz()
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("deliveries")
+}
+
+// ---------------------------------------------------------------------------
+// 6. Wallet & Stamp Ledgers (Append-Only Financial Record)
+// ---------------------------------------------------------------------------
+model ClubSettings {
+  storeId               String   @id @map("store_id")
+  bonusPct              Int      @default(20) @map("bonus_pct")
+  customMinMinor        Int      @default(500) @map("custom_min_minor")
+  customMaxMinor        Int      @default(20000) @map("custom_max_minor")
+  stampCap              Int      @default(10) @map("stamp_cap")
+  tierCoffeePastry      Int      @default(6) @map("tier_coffee_pastry")
+  tierSpecialtyColdTart Int      @default(8) @map("tier_specialty_cold_tart")
+  tierDessert           Int      @default(10) @map("tier_dessert")
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("club_settings")
+}
+
+model WalletLedger {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId           String   @map("store_id")
+  userId            String   @map("user_id") @db.Uuid
+  orderId           String?  @map("order_id") @db.Uuid
+  entryType         String   @map("entry_type") // 'topup' | 'purchase' | 'refund' | 'adjustment'
+  amountPaidMinor   Int      @default(0) @map("amount_paid_minor")
+  bonusMinor        Int      @default(0) @map("bonus_minor")
+  creditDeltaMinor  Int      @map("credit_delta_minor")
+  balanceAfterMinor Int      @map("balance_after_minor")
+  externalPaymentId String?  @map("external_payment_id")
+  staffId           String?  @map("staff_id") @db.Uuid
+  note              String?
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  store Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user  User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  order Order?     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  staff StaffUser? @relation(fields: [staffId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("wallet_ledger")
+}
+
+model StampLedger {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String   @map("store_id")
+  userId      String   @map("user_id") @db.Uuid
+  orderId     String?  @map("order_id") @db.Uuid
+  delta       Int
+  reason      String
+  rewardLevel Int?     @map("reward_level")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  store Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user  User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("stamp_ledger")
+}
+
+// ---------------------------------------------------------------------------
+// 7. Stock Items (Local Thresholds + Non-POS Consumables + POS Links)
+// ---------------------------------------------------------------------------
+model StockItem {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId           String    @map("store_id")
+  name              String
+  stockGroup        String    @map("stock_group") // 'pastries_cakes' | 'coffee_tea_milk' | 'cups_packaging'
+  unit              String    @default("units") // 'units' | 'kg' | 'L'
+  onHand            Decimal   @default(0) @map("on_hand") @db.Decimal(10, 2)
+  lowThreshold      Decimal   @default(0) @map("low_threshold") @db.Decimal(10, 2)
+  hideInAppAtZero   Boolean   @default(false) @map("hide_in_app_at_zero")
+  reorderUrl        String?   @map("reorder_url")
+  externalProvider  String?   @map("external_provider")
+  externalCatalogId String?   @map("external_catalog_id")
+  lastSyncedAt      DateTime? @map("last_synced_at") @db.Timestamptz()
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("stock_items")
+}

@@ -1,0 +1,248 @@
+import crypto from 'crypto';
+import { env } from '../../config/env';
+import { timingSafeEqualStrings } from '../../lib/crypto';
+import type {
+  CatalogProvider,
+  InventoryProvider,
+  PaymentProvider,
+  PosProvider,
+} from '../../ports/providers';
+import type {
+  CanonicalOrder,
+  MenuItem,
+  OrderStatus,
+  PaymentChargeInput,
+  PaymentResult,
+  RefundInput,
+  RefundResult,
+  StockLevel,
+} from '../../ports/types';
+import { squareRequest } from './client';
+
+/**
+ * Verifies Square's `x-square-hmacsha256-signature` webhook header.
+ * Ref: HMAC-SHA256(signatureKey, notificationUrl + rawBody) -> base64
+ */
+export function verifySquareWebhookSignature(
+  signatureHeader: string | undefined,
+  rawBody: Buffer,
+  notificationUrl = env.SQUARE_WEBHOOK_NOTIFICATION_URL,
+  signatureKey = env.SQUARE_WEBHOOK_SIGNATURE_KEY
+): boolean {
+  if (!signatureHeader || !signatureKey || !notificationUrl) return false;
+  const hmac = crypto.createHmac('sha256', signatureKey);
+  hmac.update(notificationUrl);
+  hmac.update(rawBody);
+  const expected = hmac.digest('base64');
+  return timingSafeEqualStrings(signatureHeader, expected);
+}
+
+interface SquareCatalogObject {
+  id: string;
+  type: string;
+  item_data?: {
+    name?: string;
+    description?: string;
+    category_id?: string;
+    variations?: {
+      id: string;
+      item_variation_data?: {
+        name?: string;
+        price_money?: { amount?: number; currency?: string };
+      };
+    }[];
+  };
+  category_data?: { name?: string };
+  image_data?: { url?: string };
+}
+
+export const squareCatalogProvider: CatalogProvider = {
+  name: 'square',
+  async getMenu(storeId: string): Promise<MenuItem[]> {
+    const { data } = await squareRequest<{ objects?: SquareCatalogObject[] }>(
+      storeId,
+      '/v2/catalog/list?types=ITEM,CATEGORY,IMAGE'
+    );
+
+    const objects = data.objects ?? [];
+    const categories = new Map<string, string>();
+    for (const obj of objects) {
+      if (obj.type === 'CATEGORY' && obj.category_data?.name) {
+        categories.set(obj.id, obj.category_data.name);
+      }
+    }
+
+    return objects
+      .filter((obj) => obj.type === 'ITEM' && obj.item_data)
+      .map((obj) => {
+        const firstVar = obj.item_data?.variations?.[0];
+        const money = firstVar?.item_variation_data?.price_money;
+        return {
+          id: obj.id,
+          variationId: firstVar?.id,
+          name: obj.item_data?.name ?? 'Untitled item',
+          description: obj.item_data?.description,
+          category:
+            (obj.item_data?.category_id && categories.get(obj.item_data.category_id)) || 'Other',
+          priceMinor: money?.amount ?? 0,
+          currency: money?.currency ?? env.STORE_CURRENCY,
+          available: true,
+          inStock: true,
+          modifiers: [],
+        };
+      });
+  },
+};
+
+export const squareInventoryProvider: InventoryProvider = {
+  name: 'square',
+  async getStockLevels(storeId: string, externalItemIds?: string[]): Promise<StockLevel[]> {
+    const { data, creds } = await squareRequest<{
+      counts?: { catalog_object_id: string; quantity?: string; calculated_at?: string }[];
+    }>(storeId, '/v2/inventory/counts/batch-retrieve', {
+      method: 'POST',
+      body: {
+        catalog_object_ids: externalItemIds && externalItemIds.length > 0 ? externalItemIds : undefined,
+        location_ids: env.SQUARE_LOCATION_ID ? [env.SQUARE_LOCATION_ID] : undefined,
+      },
+    });
+    void creds;
+
+    return (data.counts ?? []).map((c) => ({
+      externalItemId: c.catalog_object_id,
+      quantity: Number(c.quantity ?? 0),
+      updatedAt: c.calculated_at ? new Date(c.calculated_at) : new Date(),
+    }));
+  },
+
+  async setStockLevel(storeId: string, externalItemId: string, quantity: number): Promise<void> {
+    await squareRequest(storeId, '/v2/inventory/changes/batch-create', {
+      method: 'POST',
+      body: {
+        idempotency_key: crypto.randomUUID(),
+        changes: [
+          {
+            type: 'PHYSICAL_COUNT',
+            physical_count: {
+              catalog_object_id: externalItemId,
+              state: 'IN_STOCK',
+              location_id: env.SQUARE_LOCATION_ID,
+              quantity: String(quantity),
+              occurred_at: new Date().toISOString(),
+            },
+          },
+        ],
+      },
+    });
+  },
+};
+
+export const squarePosProvider: PosProvider = {
+  name: 'square',
+  async createOrder(order: CanonicalOrder, idempotencyKey: string): Promise<{ externalOrderId: string }> {
+    const { data, creds } = await squareRequest<{ order?: { id: string } }>(
+      order.storeId,
+      '/v2/orders',
+      {
+        method: 'POST',
+        body: {
+          idempotency_key: idempotencyKey,
+          order: {
+            location_id: env.SQUARE_LOCATION_ID,
+            reference_id: order.orderNumber,
+            customer_id: order.customerExternalId,
+            line_items: order.items.map((item) => ({
+              catalog_object_id: item.variationId,
+              name: item.name,
+              quantity: String(item.quantity),
+              base_price_money: {
+                amount: item.isReward ? 0 : item.unitPriceMinor,
+                currency: order.currency,
+              },
+              note: item.modifiers.map((m) => `${m.groupName}: ${m.optionName}`).join(', ') || undefined,
+            })),
+            service_charges:
+              order.deliveryFeeMinor > 0
+                ? [
+                    {
+                      name: 'Delivery fee',
+                      amount_money: { amount: order.deliveryFeeMinor, currency: order.currency },
+                      calculation_phase: 'TOTAL_PHASE',
+                    },
+                  ]
+                : undefined,
+            metadata: {
+              fulfillment_type: order.fulfillmentType,
+              ...(order.tableNumber ? { table_number: order.tableNumber } : {}),
+            },
+          },
+        },
+      }
+    );
+    void creds;
+
+    return { externalOrderId: data.order?.id ?? '' };
+  },
+
+  async updateOrderStatus(_storeId: string, externalOrderId: string, status: OrderStatus): Promise<void> {
+    // Square order state transitions map via fulfillment updates (ready for business logic phase).
+    console.log(`[square:pos] updateOrderStatus ${externalOrderId} -> ${status}`);
+  },
+};
+
+export const squarePaymentProvider: PaymentProvider = {
+  name: 'square',
+  async charge(storeId: string, input: PaymentChargeInput): Promise<PaymentResult> {
+    const { data } = await squareRequest<{
+      payment?: { id: string; status?: string; receipt_url?: string };
+    }>(storeId, '/v2/payments', {
+      method: 'POST',
+      body: {
+        idempotency_key: input.idempotencyKey,
+        source_id: input.sourceToken,
+        amount_money: {
+          amount: input.amountMinor,
+          currency: input.currency,
+        },
+        order_id: input.externalOrderId,
+        customer_id: input.customerExternalId,
+        note: input.note,
+        location_id: env.SQUARE_LOCATION_ID || undefined,
+      },
+    });
+
+    const p = data.payment;
+    return {
+      externalPaymentId: p?.id ?? '',
+      status: p?.status === 'COMPLETED' ? 'completed' : p?.status === 'FAILED' ? 'failed' : 'pending',
+      receiptUrl: p?.receipt_url,
+      raw: p,
+    };
+  },
+
+  async refund(storeId: string, input: RefundInput): Promise<RefundResult> {
+    const { data } = await squareRequest<{ refund?: { id: string; status?: string } }>(
+      storeId,
+      '/v2/refunds',
+      {
+        method: 'POST',
+        body: {
+          idempotency_key: input.idempotencyKey,
+          payment_id: input.externalPaymentId,
+          amount_money: {
+            amount: input.amountMinor,
+            currency: input.currency,
+          },
+          reason: input.reason,
+        },
+      }
+    );
+
+    const r = data.refund;
+    return {
+      externalRefundId: r?.id ?? '',
+      status: r?.status === 'COMPLETED' ? 'completed' : r?.status === 'FAILED' ? 'failed' : 'pending',
+      raw: r,
+    };
+  },
+};

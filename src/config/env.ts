@@ -26,6 +26,10 @@ const envSchema = z.object({
     .regex(/^[0-9a-fA-F]{64}$/, 'TOKEN_ENCRYPTION_KEY must be a 64-character hex string (32 bytes)')
     .default('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
   JWT_SECRET: z.string().min(16).default('change-me-in-production-min-32-characters'),
+  JWT_ACCESS_TTL_MINUTES: z.coerce.number().int().positive().default(60),
+  JWT_REFRESH_TTL_DAYS: z.coerce.number().int().positive().default(30),
+  APPLE_CLIENT_ID: z.string().optional().default(''),
+  GOOGLE_CLIENT_IDS: z.string().optional().default(''),
 
   // Pluggable provider selectors
   POS_PROVIDER: z.enum(['square', 'mock']).default('mock'),

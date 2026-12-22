@@ -44,6 +44,12 @@ interface SquareCatalogObject {
     name?: string;
     description?: string;
     category_id?: string;
+    image_ids?: string[];
+    modifier_list_info?: {
+      modifier_list_id: string;
+      min_selected_modifiers?: number;
+      max_selected_modifiers?: number;
+    }[];
     variations?: {
       id: string;
       item_variation_data?: {
@@ -54,6 +60,17 @@ interface SquareCatalogObject {
   };
   category_data?: { name?: string };
   image_data?: { url?: string };
+  modifier_list_data?: {
+    name?: string;
+    selection_type?: 'SINGLE' | 'MULTIPLE';
+    modifiers?: {
+      id: string;
+      modifier_data?: {
+        name?: string;
+        price_money?: { amount?: number; currency?: string };
+      };
+    }[];
+  };
 }
 
 export const squareCatalogProvider: CatalogProvider = {
@@ -61,14 +78,21 @@ export const squareCatalogProvider: CatalogProvider = {
   async getMenu(storeId: string): Promise<MenuItem[]> {
     const { data } = await squareRequest<{ objects?: SquareCatalogObject[] }>(
       storeId,
-      '/v2/catalog/list?types=ITEM,CATEGORY,IMAGE'
+      '/v2/catalog/list?types=ITEM,CATEGORY,IMAGE,MODIFIER_LIST'
     );
 
     const objects = data.objects ?? [];
     const categories = new Map<string, string>();
+    const images = new Map<string, string>();
+    const modifierLists = new Map<string, SquareCatalogObject['modifier_list_data']>();
+
     for (const obj of objects) {
       if (obj.type === 'CATEGORY' && obj.category_data?.name) {
         categories.set(obj.id, obj.category_data.name);
+      } else if (obj.type === 'IMAGE' && obj.image_data?.url) {
+        images.set(obj.id, obj.image_data.url);
+      } else if (obj.type === 'MODIFIER_LIST' && obj.modifier_list_data) {
+        modifierLists.set(obj.id, obj.modifier_list_data);
       }
     }
 
@@ -77,6 +101,26 @@ export const squareCatalogProvider: CatalogProvider = {
       .map((obj) => {
         const firstVar = obj.item_data?.variations?.[0];
         const money = firstVar?.item_variation_data?.price_money;
+        const firstImageId = obj.item_data?.image_ids?.[0];
+
+        const modifiers = (obj.item_data?.modifier_list_info ?? [])
+          .map((info) => {
+            const list = modifierLists.get(info.modifier_list_id);
+            if (!list) return null;
+            return {
+              id: info.modifier_list_id,
+              name: list.name ?? 'Options',
+              required: (info.min_selected_modifiers ?? 0) > 0,
+              multiSelect: list.selection_type === 'MULTIPLE',
+              options: (list.modifiers ?? []).map((m) => ({
+                id: m.id,
+                name: m.modifier_data?.name ?? 'Option',
+                priceDeltaMinor: m.modifier_data?.price_money?.amount ?? 0,
+              })),
+            };
+          })
+          .filter((m): m is NonNullable<typeof m> => m !== null);
+
         return {
           id: obj.id,
           variationId: firstVar?.id,
@@ -86,9 +130,10 @@ export const squareCatalogProvider: CatalogProvider = {
             (obj.item_data?.category_id && categories.get(obj.item_data.category_id)) || 'Other',
           priceMinor: money?.amount ?? 0,
           currency: money?.currency ?? env.STORE_CURRENCY,
+          imageUrl: firstImageId ? images.get(firstImageId) : undefined,
           available: true,
           inStock: true,
-          modifiers: [],
+          modifiers,
         };
       });
   },

@@ -116,15 +116,45 @@ model User {
   savedAddresses   Json     @default("[]") @map("saved_addresses")
   pushTokens       Json     @default("[]") @map("push_tokens")
   marketingConsent Boolean  @default(false) @map("marketing_consent")
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz()
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz()
 
-  externalRefs UserExternalRef[]
-  orders       Order[]
-  walletLedger WalletLedger[]
-  stampLedger  StampLedger[]
+  externalRefs  UserExternalRef[]
+  refreshTokens RefreshToken[]
+  orders        Order[]
+  walletLedger  WalletLedger[]
+  stampLedger   StampLedger[]
 
+  @@index([authProvider, authSubject])
   @@map("users")
+}
+
+model OtpChallenge {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  phone      String
+  codeHash   String   @map("code_hash")
+  attempts   Int      @default(0)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz()
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz()
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([phone, createdAt(sort: Desc)])
+  @@map("otp_challenges")
+}
+
+model RefreshToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
 }
 
 model UserExternalRef {

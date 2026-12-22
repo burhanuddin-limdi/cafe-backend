@@ -3,6 +3,8 @@
 Base URL (local): `http://localhost:4000/api/v1`  
 All monetary values are in **minor units (pence)** (`340` = `£3.40`).
 
+> **Note (Pre-Auth Mode):** Until the Auth branch is merged, `Authorization: Bearer <accessToken>` is **not required** on any endpoint — requests automatically use the seeded demo customer (`Sara M.`), or you can pass an optional `x-customer-id` header. Once Auth is merged, endpoints marked *"Requires `Authorization: Bearer <accessToken>`"* will enforce the JWT.
+
 ---
 
 ## 1. Auth Endpoints (Centralized in `src/http/routes/auth.ts`)

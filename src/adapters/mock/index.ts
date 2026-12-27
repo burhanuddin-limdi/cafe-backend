@@ -15,6 +15,7 @@ import type {
   DeliveryQuote,
   DeliveryQuoteInput,
   DeliveryResult,
+  MenuCategory,
   MenuItem,
   OrderStatus,
   ParsedWebhookEvent,
@@ -27,6 +28,12 @@ import type {
 
 export const mockCatalogProvider: CatalogProvider = {
   name: 'mock',
+  async getCategories(): Promise<MenuCategory[]> {
+    return [
+      { id: 'cat-coffee', name: 'Coffee', imageUrl: undefined, itemCount: 1 },
+      { id: 'cat-pastries', name: 'Pastries', imageUrl: undefined, itemCount: 1 },
+    ];
+  },
   async getMenu(): Promise<MenuItem[]> {
     return [
       {

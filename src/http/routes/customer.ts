@@ -8,7 +8,7 @@ import {
   getRewardOptions,
   topUpCustomerWallet,
 } from '../../core/club/clubService';
-import { getCustomerMenu } from '../../core/menu/menuService';
+import { getCustomerCategories, getCustomerMenu } from '../../core/menu/menuService';
 import {
   buildOrderTimeline,
   createCustomerOrder,
@@ -74,6 +74,18 @@ customerRouter.get(
       },
       categories: menu.categories,
     });
+  })
+);
+
+/**
+ * GET /api/v1/categories
+ * Returns all active categories with images and in-stock item counts.
+ */
+customerRouter.get(
+  '/categories',
+  asyncHandler(async (_req, res) => {
+    const result = await getCustomerCategories(env.STORE_ID);
+    res.json(result);
   })
 );
 

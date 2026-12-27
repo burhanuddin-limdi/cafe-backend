@@ -9,6 +9,7 @@ import type {
 } from '../../ports/providers';
 import type {
   CanonicalOrder,
+  MenuCategory,
   MenuItem,
   OrderStatus,
   PaymentChargeInput,
@@ -44,6 +45,8 @@ interface SquareCatalogObject {
     name?: string;
     description?: string;
     category_id?: string;
+    categories?: { id: string; ordinal?: number }[];
+    reporting_category?: { id: string; ordinal?: number };
     image_ids?: string[];
     modifier_list_info?: {
       modifier_list_id: string;
@@ -58,7 +61,7 @@ interface SquareCatalogObject {
       };
     }[];
   };
-  category_data?: { name?: string };
+  category_data?: { name?: string; image_ids?: string[] };
   image_data?: { url?: string };
   modifier_list_data?: {
     name?: string;
@@ -73,15 +76,84 @@ interface SquareCatalogObject {
   };
 }
 
+function getItemCategoryIds(itemData: SquareCatalogObject['item_data']): string[] {
+  if (!itemData) return [];
+  const ids: string[] = [];
+  if (itemData.reporting_category?.id) ids.push(itemData.reporting_category.id);
+  for (const c of itemData.categories ?? []) {
+    if (c.id && !ids.includes(c.id)) ids.push(c.id);
+  }
+  if (itemData.category_id && !ids.includes(itemData.category_id)) {
+    ids.push(itemData.category_id);
+  }
+  return ids;
+}
+
+async function fetchAllCatalogObjects(
+  storeId: string,
+  types: string
+): Promise<SquareCatalogObject[]> {
+  const all: SquareCatalogObject[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const query = `/v2/catalog/list?types=${encodeURIComponent(types)}${
+      cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+    }`;
+    const { data } = await squareRequest<{
+      objects?: SquareCatalogObject[];
+      cursor?: string;
+    }>(storeId, query);
+    if (data.objects) all.push(...data.objects);
+    cursor = data.cursor;
+  } while (cursor);
+
+  return all;
+}
+
 export const squareCatalogProvider: CatalogProvider = {
   name: 'square',
-  async getMenu(storeId: string): Promise<MenuItem[]> {
-    const { data } = await squareRequest<{ objects?: SquareCatalogObject[] }>(
-      storeId,
-      '/v2/catalog/list?types=ITEM,CATEGORY,IMAGE,MODIFIER_LIST'
-    );
+  async getCategories(storeId: string): Promise<MenuCategory[]> {
+    const objects = await fetchAllCatalogObjects(storeId, 'CATEGORY,IMAGE,ITEM');
+    const images = new Map<string, string>();
+    const itemCounts = new Map<string, number>();
+    const fallbackItemImages = new Map<string, string>();
 
-    const objects = data.objects ?? [];
+    for (const obj of objects) {
+      if (obj.type === 'IMAGE' && obj.image_data?.url) {
+        images.set(obj.id, obj.image_data.url);
+      }
+    }
+
+    for (const obj of objects) {
+      if (obj.type === 'ITEM' && obj.item_data) {
+        const catIds = getItemCategoryIds(obj.item_data);
+        const firstImg = obj.item_data.image_ids?.[0];
+        for (const catId of catIds) {
+          itemCounts.set(catId, (itemCounts.get(catId) ?? 0) + 1);
+          if (firstImg && !fallbackItemImages.has(catId) && images.has(firstImg)) {
+            fallbackItemImages.set(catId, images.get(firstImg)!);
+          }
+        }
+      }
+    }
+
+    return objects
+      .filter((obj) => obj.type === 'CATEGORY' && obj.category_data?.name)
+      .map((obj) => {
+        const catImgId = obj.category_data?.image_ids?.[0];
+        const imageUrl =
+          (catImgId && images.get(catImgId)) || fallbackItemImages.get(obj.id) || undefined;
+        return {
+          id: obj.id,
+          name: obj.category_data?.name ?? 'Other',
+          imageUrl,
+          itemCount: itemCounts.get(obj.id) ?? 0,
+        };
+      });
+  },
+  async getMenu(storeId: string): Promise<MenuItem[]> {
+    const objects = await fetchAllCatalogObjects(storeId, 'ITEM,CATEGORY,IMAGE,MODIFIER_LIST');
     const categories = new Map<string, string>();
     const images = new Map<string, string>();
     const modifierLists = new Map<string, SquareCatalogObject['modifier_list_data']>();
@@ -102,6 +174,9 @@ export const squareCatalogProvider: CatalogProvider = {
         const firstVar = obj.item_data?.variations?.[0];
         const money = firstVar?.item_variation_data?.price_money;
         const firstImageId = obj.item_data?.image_ids?.[0];
+        const catIds = getItemCategoryIds(obj.item_data);
+        const categoryName =
+          catIds.map((id) => categories.get(id)).find(Boolean) || 'Other';
 
         const modifiers = (obj.item_data?.modifier_list_info ?? [])
           .map((info) => {
@@ -126,8 +201,7 @@ export const squareCatalogProvider: CatalogProvider = {
           variationId: firstVar?.id,
           name: obj.item_data?.name ?? 'Untitled item',
           description: obj.item_data?.description,
-          category:
-            (obj.item_data?.category_id && categories.get(obj.item_data.category_id)) || 'Other',
+          category: categoryName,
           priceMinor: money?.amount ?? 0,
           currency: money?.currency ?? env.STORE_CURRENCY,
           imageUrl: firstImageId ? images.get(firstImageId) : undefined,

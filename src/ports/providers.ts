@@ -5,6 +5,7 @@ import type {
   DeliveryQuote,
   DeliveryQuoteInput,
   DeliveryResult,
+  MenuCategory,
   MenuItem,
   OrderStatus,
   ParsedWebhookEvent,
@@ -18,6 +19,7 @@ import type {
 export interface CatalogProvider {
   readonly name: string;
   getMenu(storeId: string): Promise<MenuItem[]>;
+  getCategories(storeId: string): Promise<MenuCategory[]>;
 }
 
 export interface InventoryProvider {

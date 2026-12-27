@@ -1,11 +1,45 @@
 import { providers } from '../../config/providers';
 import { prisma } from '../../db/prisma';
-import type { MenuItem } from '../../ports/types';
+import type { MenuCategory, MenuItem } from '../../ports/types';
 
 export interface MenuQueryOptions {
   category?: string;
   q?: string;
   includeOutOfStock?: boolean;
+}
+
+/**
+ * Fetches categories with images and active in-stock item counts.
+ */
+export async function getCustomerCategories(
+  storeId: string
+): Promise<{ provider: string; categories: MenuCategory[] }> {
+  const [rawCategories, menu] = await Promise.all([
+    providers.catalog.getCategories(storeId),
+    getCustomerMenu(storeId),
+  ]);
+
+  const countByName = new Map<string, number>();
+  const fallbackImgByName = new Map<string, string>();
+  for (const item of menu.items) {
+    countByName.set(item.category, (countByName.get(item.category) ?? 0) + 1);
+    if (item.imageUrl && !fallbackImgByName.has(item.category)) {
+      fallbackImgByName.set(item.category, item.imageUrl);
+    }
+  }
+
+  const categories = rawCategories
+    .map((cat) => ({
+      ...cat,
+      imageUrl: cat.imageUrl ?? fallbackImgByName.get(cat.name),
+      itemCount: countByName.get(cat.name) ?? 0,
+    }))
+    .filter((cat) => cat.itemCount > 0);
+
+  return {
+    provider: providers.catalog.name,
+    categories,
+  };
 }
 
 /**

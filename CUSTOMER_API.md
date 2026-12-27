@@ -3,20 +3,24 @@
 Base URL (local): `http://localhost:4000/api/v1`  
 All monetary values are in **minor units (pence)** (`340` = `£3.40`).
 
-> **Note (Pre-Auth Mode):** Until the Auth branch is merged, `Authorization: Bearer <accessToken>` is **not required** on any endpoint — requests automatically use the seeded demo customer (`Sara M.`), or you can pass an optional `x-customer-id` header. Once Auth is merged, endpoints marked *"Requires `Authorization: Bearer <accessToken>`"* will enforce the JWT.
+> **Note (Pre-Auth Mode):** Until the Auth branch is merged, `Authorization: Bearer <accessToken>` is **not required** on any endpoint — requests automatically use the seeded demo customer (`Sara M.`), or you can pass an optional `x-customer-id` header. Once Auth is merged, endpoints marked _"Requires `Authorization: Bearer <accessToken>`"_ will enforce the JWT.
 
 ---
 
 ## 1. Auth Endpoints (Centralized in `src/http/routes/auth.ts`)
 
 ### `POST /auth/phone/request-otp`
+
 Sends a 6-digit OTP to the user's phone number. In `NODE_ENV=development`, returns `devOtp` in the response for easy testing.
 
 **Request:**
+
 ```json
 { "phone": "+447700900123" }
 ```
+
 **Response (`200 OK`):**
+
 ```json
 {
   "sent": true,
@@ -26,9 +30,11 @@ Sends a 6-digit OTP to the user's phone number. In `NODE_ENV=development`, retur
 ```
 
 ### `POST /auth/phone/verify-otp`
+
 Verifies the OTP, creates or loads the customer, links them to Square Customers (best-effort), and returns JWT tokens.
 
 **Request:**
+
 ```json
 {
   "phone": "+447700900123",
@@ -37,7 +43,9 @@ Verifies the OTP, creates or loads the customer, links them to Square Customers 
   "lastName": "M."
 }
 ```
+
 **Response (`200 OK`):**
+
 ```json
 {
   "tokenType": "Bearer",
@@ -58,9 +66,11 @@ Verifies the OTP, creates or loads the customer, links them to Square Customers 
 ```
 
 ### `POST /auth/apple` & `POST /auth/google`
+
 Verifies an Apple or Google OIDC `idToken` against Apple/Google public keys and returns the same `{ tokenType, accessToken, expiresInSeconds, refreshToken, user, posCustomerId }` payload.
 
 **Request:**
+
 ```json
 {
   "idToken": "<apple-or-google-id-token>",
@@ -70,18 +80,23 @@ Verifies an Apple or Google OIDC `idToken` against Apple/Google public keys and 
 ```
 
 ### `POST /auth/refresh`
+
 Rotates an expired `accessToken` using `refreshToken`.
 
 **Request:**
+
 ```json
 { "refreshToken": "x9K2..." }
 ```
+
 **Response (`200 OK`):** Returns a new `{ tokenType, accessToken, expiresInSeconds, refreshToken }`.
 
 ### `POST /auth/logout`
+
 Revokes the `refreshToken`.
 
 **Request:**
+
 ```json
 { "refreshToken": "x9K2..." }
 ```
@@ -91,9 +106,11 @@ Revokes the `refreshToken`.
 ## 2. Store, Menu & Table QR (Public — No Token Required)
 
 ### `GET /store`
+
 Returns café info (Visit Us), pause status (`acceptingOrders`), featured bundle, and category counts for the Home screen.
 
 **Response (`200 OK`):**
+
 ```json
 {
   "id": "thoughtfully-liverpool",
@@ -120,10 +137,38 @@ Returns café info (Visit Us), pause status (`acceptingOrders`), featured bundle
 }
 ```
 
+### `GET /categories`
+
+Returns all categories with their `id`, `name`, `imageUrl` (from Square Category image, or first in-stock item's image as fallback), and `itemCount`. Call this on Home, then fetch items when the user taps a category using `GET /menu?category=<name>`.
+
+**Response (`200 OK`):**
+
+```json
+{
+  "provider": "square",
+  "categories": [
+    {
+      "id": "CAT_COFFEE_123",
+      "name": "Coffee",
+      "imageUrl": "https://items-images-production.s3.us-west-2.amazonaws.com/...",
+      "itemCount": 2
+    },
+    {
+      "id": "CAT_PASTRIES_456",
+      "name": "Pastries",
+      "imageUrl": "https://items-images-production.s3.us-west-2.amazonaws.com/...",
+      "itemCount": 6
+    }
+  ]
+}
+```
+
 ### `GET /menu?category=Coffee&q=flat`
+
 Returns active, in-stock menu items with modifiers (`Size`, `Milk`). Items with `hideInAppAtZero=true` and `onHand <= 0` are automatically hidden.
 
 **Response (`200 OK`):**
+
 ```json
 {
   "provider": "mock",
@@ -157,12 +202,15 @@ Returns active, in-stock menu items with modifiers (`Size`, `Milk`). Items with 
 ```
 
 ### `GET /menu/:itemId`
+
 Returns a single product detail object (for the Product Page).
 
 ### `GET /tables/:qrToken`
+
 Resolves a scanned QR code (e.g. `thoughtfully-table-6`) to a table number.
 
 **Response (`200 OK`):**
+
 ```json
 { "tableNumber": "6", "storeId": "thoughtfully-liverpool", "valid": true }
 ```
@@ -181,9 +229,11 @@ Resolves a scanned QR code (e.g. `thoughtfully-table-6`) to a table number.
 ## 4. The Club: Wallet, Top-Ups & Stamps (Requires `Authorization: Bearer <accessToken>`)
 
 ### `GET /me/club`
+
 Returns wallet balance, top-up presets, bonus %, recent ledger activity, stamp count, reward tiers, and the customer's Club QR payload.
 
 **Response (`200 OK`):**
+
 ```json
 {
   "wallet": {
@@ -210,9 +260,24 @@ Returns wallet balance, top-up presets, bonus %, recent ledger activity, stamp c
     "count": 8,
     "cap": 10,
     "tiers": [
-      { "tier": "coffee_pastry", "label": "Coffee or pastry", "stampsRequired": 6, "unlocked": true },
-      { "tier": "specialty_cold_tart", "label": "Specialty, iced or tart", "stampsRequired": 8, "unlocked": true },
-      { "tier": "dessert", "label": "Any dessert", "stampsRequired": 10, "unlocked": false }
+      {
+        "tier": "coffee_pastry",
+        "label": "Coffee or pastry",
+        "stampsRequired": 6,
+        "unlocked": true
+      },
+      {
+        "tier": "specialty_cold_tart",
+        "label": "Specialty, iced or tart",
+        "stampsRequired": 8,
+        "unlocked": true
+      },
+      {
+        "tier": "dessert",
+        "label": "Any dessert",
+        "stampsRequired": 10,
+        "unlocked": false
+      }
     ]
   },
   "clubQrPayload": "thoughtfully:club:8c1f2a10-..."
@@ -220,9 +285,11 @@ Returns wallet balance, top-up presets, bonus %, recent ledger activity, stamp c
 ```
 
 ### `POST /wallet/topup`
+
 Charges `amountMinor` (£5–£200) via the configured `PaymentProvider` and credits `amountMinor + bonusPct` to the customer's wallet ledger.
 
 **Request:**
+
 ```json
 {
   "amountMinor": 2000,
@@ -230,7 +297,9 @@ Charges `amountMinor` (£5–£200) via the configured `PaymentProvider` and cre
   "idempotencyKey": "topup-uuid-123"
 }
 ```
+
 **Response (`201 Created`):**
+
 ```json
 {
   "ledgerEntryId": "...",
@@ -243,16 +312,21 @@ Charges `amountMinor` (£5–£200) via the configured `PaymentProvider` and cre
 ```
 
 ### `GET /rewards/options`
+
 Returns each stamp tier (`6`, `8`, `10`), whether it is unlocked, and the eligible menu items the customer can pick.
 
 ### `POST /rewards/claim`
-Validates the customer has enough stamps for the selected item and returns a £0 reward item object to include in the cart. *(Stamps are deducted when the order is paid.)*
+
+Validates the customer has enough stamps for the selected item and returns a £0 reward item object to include in the cart. _(Stamps are deducted when the order is paid.)_
 
 **Request:**
+
 ```json
 { "catalogItemId": "mock-butter-croissant" }
 ```
+
 **Response (`200 OK`):**
+
 ```json
 {
   "eligible": true,
@@ -273,9 +347,11 @@ Validates the customer has enough stamps for the selected item and returns a £0
 ## 5. Orders & Checkout (Requires `Authorization: Bearer <accessToken>`)
 
 ### `POST /orders`
+
 Creates a `pending_payment` order with server-calculated totals, modifiers, and reward discounts.
 
 **Request:**
+
 ```json
 {
   "fulfillmentType": "pickup",
@@ -294,7 +370,9 @@ Creates a `pending_payment` order with server-calculated totals, modifiers, and 
   ]
 }
 ```
+
 **Response (`201 Created`):**
+
 ```json
 {
   "id": "ord-uuid",
@@ -310,17 +388,22 @@ Creates a `pending_payment` order with server-calculated totals, modifiers, and 
 ```
 
 ### `POST /orders/:id/pay`
+
 Pays for a `pending_payment` order using either `wallet` or `card` / `apple_pay` / `google_pay`:
+
 - Deducts wallet balance (or charges Square payment token + creates Square POS order)
 - Deducts stamps for any reward items
 - Awards **+1 stamp per paid item** (up to `stampCap`)
 - Transitions order status to `new`
 
 **Request (Wallet):**
+
 ```json
 { "paymentMethod": "wallet" }
 ```
+
 **Request (Card / Apple Pay / Google Pay):**
+
 ```json
 {
   "paymentMethod": "card",
@@ -328,7 +411,9 @@ Pays for a `pending_payment` order using either `wallet` or `card` / `apple_pay`
   "idempotencyKey": "pay-uuid-123"
 }
 ```
+
 **Response (`200 OK`):**
+
 ```json
 {
   "order": { "id": "ord-uuid", "orderNumber": "TC-4821-A9F2", "status": "new", ... },
@@ -339,7 +424,9 @@ Pays for a `pending_payment` order using either `wallet` or `card` / `apple_pay`
 ```
 
 ### `GET /orders`
+
 Returns the customer's recent orders.
 
 ### `GET /orders/:id`
+
 Returns a single order with its step-by-step confirmation/delivery `timeline`.

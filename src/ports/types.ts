@@ -48,6 +48,13 @@ export interface MenuModifierGroup {
   options: MenuModifierOption[];
 }
 
+export interface MenuCategory {
+  id: string;
+  name: string;
+  imageUrl?: string;
+  itemCount: number;
+}
+
 export interface MenuItem {
   id: string;                // POS catalog ID
   variationId?: string;

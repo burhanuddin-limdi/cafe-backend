@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { ZodError } from 'zod';
 import { env } from './config/env';
 import { AppError } from './lib/errors';
+import { authRouter } from './http/routes/auth';
 import { customerRouter } from './http/routes/customer';
 import { healthRouter } from './http/routes/health';
 import { integrationsRouter } from './http/routes/integrations';
@@ -32,6 +33,7 @@ export function createApp() {
   );
 
   app.use('/api/v1/health', healthRouter);
+  app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/integrations', integrationsRouter);
   app.use('/api/v1/webhooks', webhooksRouter);
   app.use('/api/v1', customerRouter);

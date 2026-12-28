@@ -9,6 +9,30 @@ All monetary values are in **minor units (pence)** (`340` = `£3.40`).
 
 ## 1. Auth Endpoints (Centralized in `src/http/routes/auth.ts`)
 
+### `POST /auth/firebase` *(Primary Phone OTP Flow)*
+Verifies a Firebase Phone Auth `idToken` sent by Flutter. Creates the customer if new (`firstName` & `lastName` required; `email` optional; `phone` unique), links Square Customer ID, and returns long-lived JWT + refresh tokens.
+
+**Request:**
+```json
+{
+  "idToken": "<firebase-id-token>",
+  "firstName": "Sara",
+  "lastName": "M.",
+  "email": "sara@example.com"
+}
+```
+**Response (`200 OK`):** Same `{ tokenType, accessToken, expiresInSeconds, refreshToken, user, posCustomerId }` format as below.
+
+### `POST /me/push-token` & `DELETE /me/push-token` *(Requires `Authorization: Bearer <accessToken>`)*
+Registers or removes an FCM device token for order/delivery push notifications.
+
+**Request:**
+```json
+{ "token": "<fcm-device-token>" }
+```
+
+---
+
 ### `POST /auth/phone/request-otp`
 
 Sends a 6-digit OTP to the user's phone number. In `NODE_ENV=development`, returns `devOtp` in the response for easy testing.

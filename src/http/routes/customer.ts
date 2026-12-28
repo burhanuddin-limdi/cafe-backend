@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { type Request, Router } from 'express';
+import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { providers } from '../../config/providers';
@@ -17,21 +17,12 @@ import {
 import { prisma } from '../../db/prisma';
 import { AppError, asyncHandler } from '../../lib/errors';
 import type { OrderStatus } from '../../ports/types';
+import {
+  type AuthenticatedCustomerRequest,
+  requireCustomerAuth,
+} from '../middleware/requireCustomerAuth';
 
 export const customerRouter = Router();
-
-const DEMO_CUSTOMER_ID = '00000000-0000-4000-8000-000000000001';
-
-/**
- * Temporary customer resolver until the centralized Auth branch is merged.
- * Once auth middleware is merged, replace with `req.customer!.userId`.
- */
-function resolveCustomerId(req: Request): string {
-  const authed = (req as Request & { customer?: { userId: string } }).customer?.userId;
-  if (authed) return authed;
-  const headerId = req.header('x-customer-id');
-  return headerId && headerId.trim() ? headerId.trim() : DEMO_CUSTOMER_ID;
-}
 
 // ---------------------------------------------------------------------------
 // Public Store, Menu & Table QR Endpoints (for browsing before sign-in)
@@ -172,8 +163,9 @@ customerRouter.post(
 // ---------------------------------------------------------------------------
 customerRouter.get(
   '/me',
-  asyncHandler(async (req, res) => {
-    const userId = resolveCustomerId(req);
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: { externalRefs: true },
@@ -216,8 +208,9 @@ const updateProfileSchema = z.object({
 
 customerRouter.patch(
   '/me',
-  asyncHandler(async (req, res) => {
-    const userId = resolveCustomerId(req);
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
     const data = updateProfileSchema.parse(req.body);
 
     const updated = await prisma.user.update({
@@ -248,10 +241,70 @@ customerRouter.patch(
   })
 );
 
+/**
+ * POST /api/v1/me/push-token
+ * Registers or refreshes an FCM device token for the authenticated customer.
+ */
+customerRouter.post(
+  '/me/push-token',
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
+    const { token } = z.object({ token: z.string().min(10) }).parse(req.body);
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { pushTokens: true },
+    });
+    const existing = Array.isArray(user?.pushTokens)
+      ? user.pushTokens.filter((t): t is string => typeof t === 'string')
+      : [];
+
+    if (!existing.includes(token)) {
+      const updated = [...existing, token].slice(-5); // keep up to 5 recent devices
+      await prisma.user.update({
+        where: { id: userId },
+        data: { pushTokens: updated as Prisma.InputJsonValue },
+      });
+    }
+
+    res.json({ registered: true });
+  })
+);
+
+/**
+ * DELETE /api/v1/me/push-token
+ * Removes an FCM device token on logout.
+ */
+customerRouter.delete(
+  '/me/push-token',
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
+    const { token } = z.object({ token: z.string().min(10) }).parse(req.body);
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { pushTokens: true },
+    });
+    const existing = Array.isArray(user?.pushTokens)
+      ? user.pushTokens.filter((t): t is string => typeof t === 'string')
+      : [];
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { pushTokens: existing.filter((t) => t !== token) as Prisma.InputJsonValue },
+    });
+
+    res.json({ removed: true });
+  })
+);
+
 customerRouter.get(
   '/me/export',
-  asyncHandler(async (req, res) => {
-    const userId = resolveCustomerId(req);
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -266,10 +319,15 @@ customerRouter.get(
 
 customerRouter.delete(
   '/me',
-  asyncHandler(async (req, res) => {
-    const userId = resolveCustomerId(req);
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const userId = req.customer!.userId;
 
     await prisma.$transaction([
+      prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
       prisma.userExternalRef.deleteMany({ where: { userId } }),
       prisma.user.update({
         where: { id: userId },
@@ -282,6 +340,7 @@ customerRouter.delete(
           savedAddresses: [],
           pushTokens: [],
           marketingConsent: false,
+          deletedAt: new Date(),
         },
       }),
     ]);
@@ -299,8 +358,9 @@ customerRouter.delete(
  */
 customerRouter.get(
   '/me/club',
-  asyncHandler(async (req, res) => {
-    const summary = await getCustomerClubSummary(env.STORE_ID, resolveCustomerId(req));
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const summary = await getCustomerClubSummary(env.STORE_ID, req.customer!.userId);
     res.json(summary);
   })
 );
@@ -310,7 +370,8 @@ customerRouter.get(
  */
 customerRouter.post(
   '/wallet/topup',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const body = z
       .object({
         amountMinor: z.number().int().positive(),
@@ -321,7 +382,7 @@ customerRouter.post(
 
     const result = await topUpCustomerWallet({
       storeId: env.STORE_ID,
-      userId: resolveCustomerId(req),
+      userId: req.customer!.userId,
       amountMinor: body.amountMinor,
       sourceToken: body.sourceToken,
       idempotencyKey: body.idempotencyKey,
@@ -336,8 +397,9 @@ customerRouter.post(
  */
 customerRouter.get(
   '/rewards/options',
-  asyncHandler(async (req, res) => {
-    const options = await getRewardOptions(env.STORE_ID, resolveCustomerId(req));
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
+    const options = await getRewardOptions(env.STORE_ID, req.customer!.userId);
     res.json(options);
   })
 );
@@ -349,14 +411,15 @@ customerRouter.get(
  */
 customerRouter.post(
   '/rewards/claim',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const body = z
       .object({
         catalogItemId: z.string().min(1),
       })
       .parse(req.body);
 
-    const options = await getRewardOptions(env.STORE_ID, resolveCustomerId(req));
+    const options = await getRewardOptions(env.STORE_ID, req.customer!.userId);
     const matchingTier = options.tiers.find((t) =>
       t.eligibleItems.some((item) => item.id === body.catalogItemId)
     );
@@ -424,11 +487,12 @@ const createOrderSchema = z.object({
  */
 customerRouter.post(
   '/orders',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const body = createOrderSchema.parse(req.body);
     const order = await createCustomerOrder({
       storeId: env.STORE_ID,
-      userId: resolveCustomerId(req),
+      userId: req.customer!.userId,
       ...body,
     });
     res.status(201).json(order);
@@ -440,7 +504,8 @@ customerRouter.post(
  */
 customerRouter.post(
   '/orders/:id/pay',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const body = z
       .object({
         paymentMethod: z.enum(['wallet', 'card', 'apple_pay', 'google_pay']),
@@ -451,7 +516,7 @@ customerRouter.post(
 
     const result = await payCustomerOrder({
       storeId: env.STORE_ID,
-      userId: resolveCustomerId(req),
+      userId: req.customer!.userId,
       orderId: String(req.params.id),
       paymentMethod: body.paymentMethod,
       sourceToken: body.sourceToken,
@@ -468,9 +533,10 @@ customerRouter.post(
  */
 customerRouter.get(
   '/orders',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const orders = await prisma.order.findMany({
-      where: { storeId: env.STORE_ID, userId: resolveCustomerId(req) },
+      where: { storeId: env.STORE_ID, userId: req.customer!.userId },
       orderBy: { createdAt: 'desc' },
       take: 30,
       include: { items: true, delivery: true },
@@ -485,12 +551,13 @@ customerRouter.get(
  */
 customerRouter.get(
   '/orders/:id',
-  asyncHandler(async (req, res) => {
+  requireCustomerAuth,
+  asyncHandler(async (req: AuthenticatedCustomerRequest, res) => {
     const order = await prisma.order.findFirst({
       where: {
         id: String(req.params.id),
         storeId: env.STORE_ID,
-        userId: resolveCustomerId(req),
+        userId: req.customer!.userId,
       },
       include: { items: true, delivery: true },
     });
